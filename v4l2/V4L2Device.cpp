@@ -74,8 +74,8 @@ struct v4l2_format buildV4L2Format(const enum v4l2_buf_type type, uint32_t fourc
     memset(&format, 0, sizeof(format));
     format.type = type;
     format.fmt.pix_mp.pixelformat = fourcc;
-    format.fmt.pix_mp.width = size.width;
-    format.fmt.pix_mp.height = size.height;
+    format.fmt.pix_mp.width = size.width > 0 ? size.width : 0;
+    format.fmt.pix_mp.height = size.height > 0 ? size.height : 0;
     format.fmt.pix_mp.num_planes = V4L2Device::getNumPlanesOfV4L2PixFmt(fourcc);
     format.fmt.pix_mp.plane_fmt[0].sizeimage = buffer_size;
 

@@ -201,8 +201,10 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
         return false;
     }
 
-    // Setup the input format.
-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(), inputBufferSize, 0);
+    // Setup the input format. Pass (0, 0) explicitly because android::ui::Size()
+    // defaults to (-1, -1), which wraps to UINT32_MAX in v4l2_pix_format_mplane
+    // and clamps to max resolution (e.g. 8192x8192) in qcom-venus.
+    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(0, 0), inputBufferSize, 0);
     if (!format) {
         ALOGE("Failed to call IOCTL to set input format.");
         return false;
@@ -275,7 +277,7 @@ bool V4L2Decoder::setupMinimalOutputFormat() {
         }
 
         mDevice->getSupportedResolution(pixfmt, &minResolution, &maxResolution);
-        if (minResolution.isEmpty()) {
+        if (!minResolution.isValid() || minResolution.isEmpty()) {
             minResolution.set(128, 128);
         }
 
