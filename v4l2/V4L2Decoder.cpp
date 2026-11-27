@@ -173,8 +173,7 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
         return false;
     }
     if (!setupInitialOutput()) {
-        ALOGE("Unable to setup initial output");
-        return false;
+        ALOGI("Deferring initial output queue setup until source change event");
     }
 
     if (!mDevice->startPolling(mTaskRunner,
@@ -226,6 +225,18 @@ bool V4L2Decoder::setupInitialOutput() {
     ATRACE_CALL();
     ALOGV("%s()", __func__);
     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+
+    // Some V4L2 stateful decoder drivers (e.g. qcom-venus) strictly enforce the
+    // V4L2 spec and reject VIDIOC_G_FMT on CAPTURE after OUTPUT STREAMON until
+    // the first V4L2_EVENT_SOURCE_CHANGE arrives. Probe CAPTURE format first so
+    // we cleanly defer CAPTURE setup to changeResolution() on those drivers.
+    struct v4l2_format probeFormat;
+    memset(&probeFormat, 0, sizeof(probeFormat));
+    probeFormat.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    if (mDevice->ioctl(VIDIOC_G_FMT, &probeFormat) != 0) {
+        ALOGD("CAPTURE VIDIOC_G_FMT unavailable before source change (errno=%d)", errno);
+        return false;
+    }
 
     if (!setupMinimalOutputFormat()) {
         ALOGE("Failed to set minimal resolution for initial output buffers");
@@ -368,7 +379,7 @@ void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB 
     // To determine if the DRC is pending, the access to the frame data is
     // required. It's not possible to access the frame directly for the secure
     // playback, so this check must be skipped. b/279834186
-    if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+    if (!mIsSecure && (mInitialEosBuffer || !mOutputQueue->isStreaming()) && !mPendingDRC)
         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
 
     mDecodeRequests.push(DecodeRequest(std::move(buffer), std::move(decodeCb)));
@@ -432,6 +443,15 @@ void V4L2Decoder::pumpDecodeRequest() {
             // This is likely to happen in the event of that the first resolution
             // change event wasn't dequeued before the drain request.
             if (!mOutputQueue->isStreaming()) {
+                if (!mPendingDRC) {
+                    ALOGV("Terminate drain, because output queue never started and no DRC is pending");
+                    auto request = std::move(mDecodeRequests.front());
+                    mDecodeRequests.pop();
+                    mTaskRunner->PostTask(FROM_HERE,
+                                          ::base::BindOnce(std::move(request.decodeCb),
+                                                           VideoDecoder::DecodeStatus::kOk));
+                    return;
+                }
                 ALOGV("Wait for output queue to start streaming");
                 return;
             }
@@ -745,6 +765,7 @@ bool V4L2Decoder::changeResolution() {
     if (mInitialEosBuffer) {
         mInitialEosBuffer = nullptr;
     }
+    mPendingDRC = false;
 
     if (!startOutputQueue(mMinNumOutputBuffers, V4L2_MEMORY_DMABUF)) {
         ALOGE("Failed to start output queue during DRC.");
