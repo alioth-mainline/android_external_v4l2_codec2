@@ -163,16 +163,13 @@ void VideoFramePool::destroyTask() {
     mFetchWeakThisFactory.InvalidateWeakPtrs();
 }
 
-bool VideoFramePool::shouldDropBuffer(uint32_t bufferId) {
-    if (mBuffers.size() < mMaxBufferCount) {
-        return false;
-    }
-
-    if (mBuffers.find(bufferId) != mBuffers.end()) {
-        return false;
-    }
-
-    return true;
+bool VideoFramePool::shouldDropBuffer(uint32_t /*bufferId*/) {
+    // Do not permanently reject new buffer IDs once mMaxBufferCount distinct
+    // IDs have been seen: dynamic MediaCodec.setOutputSurface() switches (used
+    // by ExoPlayer/Telegram) allocate fresh AHardwareBuffers with new IDs from
+    // the new surface. Dropping them deadlocks VideoFramePool forever while
+    // V4L2Decoder can cleanly rebind free V4L2 slots to the new blocks.
+    return false;
 }
 
 bool VideoFramePool::getVideoFrame(GetVideoFrameCB cb) {
@@ -290,7 +287,6 @@ void VideoFramePool::getVideoFrameTask() {
         // Only pass the frame + id pair if both have successfully been obtained.
         // Otherwise exit the loop so a nullopt is passed to the client.
         frameWithBlockId = std::make_pair(std::move(frame), *bufferId);
-        mBuffers.insert(*bufferId);
     } else {
         ALOGE("%s(): Failed to generate VideoFrame or get the buffer id.", __func__);
     }

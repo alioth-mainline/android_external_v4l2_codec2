@@ -577,6 +577,16 @@ void V4L2Decoder::flush() {
         return;
     }
 
+    // Abort all unqueued decode/drain requests so stale pre-flush frames are not
+    // submitted to V4L2 after the flush completes.
+    while (!mDecodeRequests.empty()) {
+        auto request = std::move(mDecodeRequests.front());
+        mDecodeRequests.pop();
+        if (request.decodeCb) {
+            std::move(request.decodeCb).Run(VideoDecoder::DecodeStatus::kAborted);
+        }
+    }
+
     // Call all pending callbacks.
     for (auto& item : mPendingDecodeCbs) {
         std::move(item.second).Run(VideoDecoder::DecodeStatus::kAborted);
@@ -917,9 +927,23 @@ void V4L2Decoder::onVideoFrameReady(
         outputBuffer = mOutputQueue->getFreeBuffer(v4l2BufferId);
         ALOG_ASSERT(v4l2BufferId == outputBuffer->bufferId());
     } else {
-        // If this happens, this is a bug in VideoFramePool. It should never
-        // provide more blocks than we have V4L2 buffers.
-        ALOGE("Got more different blocks than we have V4L2 buffers for.");
+        // Dynamic output surface switches (e.g. MediaCodec.setOutputSurface)
+        // produce graphic blocks with new buffer IDs after old surface blocks
+        // are discarded. Rebind any free V4L2 output slot and evict its stale
+        // mapping so videobuf2 swaps to the new DMABUF cleanly.
+        outputBuffer = mOutputQueue->getFreeBuffer();
+        if (outputBuffer) {
+            const size_t v4l2BufferId = outputBuffer->bufferId();
+            for (auto it = mBlockIdToV4L2Id.begin(); it != mBlockIdToV4L2Id.end(); ++it) {
+                if (it->second == v4l2BufferId) {
+                    mBlockIdToV4L2Id.erase(it);
+                    break;
+                }
+            }
+            mBlockIdToV4L2Id.emplace(blockId, v4l2BufferId);
+        } else {
+            ALOGE("Got more different blocks than we have free V4L2 buffers for.");
+        }
     }
 
     if (!outputBuffer) {
@@ -958,7 +982,7 @@ std::optional<size_t> V4L2Decoder::getNumOutputBuffers() {
         ALOGE("ioctl() failed: VIDIOC_G_CTRL");
         return std::nullopt;
     }
-    ALOGV("%s() V4L2_CID_MIN_BUFFERS_FOR_CAPTURE returns %u", __func__, ctrl.value);
+    ALOGI("%s() V4L2_CID_MIN_BUFFERS_FOR_CAPTURE returns %u", __func__, ctrl.value);
 
     return ctrl.value + kNumExtraOutputBuffers;
 }

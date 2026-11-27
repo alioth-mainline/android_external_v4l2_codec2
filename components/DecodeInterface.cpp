@@ -26,7 +26,10 @@ constexpr size_t k4KArea = 3840 * 2160;
 // when using higher bitrates, like 1Mb/s on slower devices. Also, this brings up compability
 // with the Chrome browser as it is using 2MB buffer size for a 1080p stream, ref:
 // https://source.chromium.org/chromium/chromium/src/+/main:media/gpu/gpu_video_encode_accelerator_helpers.cc;l=25
-constexpr size_t kInputBufferSizeFor1080p = 16 * 1024 * 1024;  // 16MB
+// Note: Passing explicit (0, 0) to S_FMT avoids driver worst-case clamping, and keeping
+// 2MB (8MB for 4K) avoids huge full-buffer DMA_BUF_IOCTL_SYNC cache flushes on non-coherent
+// devices like qcom-venus.
+constexpr size_t kInputBufferSizeFor1080p = 2 * 1024 * 1024;  // 2MB
 // Input bitstream buffer size for up to 4k streams.
 constexpr size_t kInputBufferSizeFor4K = 4 * kInputBufferSizeFor1080p;
 
@@ -452,13 +455,15 @@ c2_status_t DecodeInterface::queryColorAspects(
 uint32_t DecodeInterface::getOutputDelay(VideoCodec codec) {
     switch (codec) {
     case VideoCodec::H264:
-        // Due to frame reordering an H264 decoder might need multiple additional input frames to be
-        // queued before being able to output the associated decoded buffers. We need to tell the
-        // codec2 framework that it should not stop queuing new work items until the maximum number
-        // of frame reordering is reached, to avoid stalling the decoder.
-        return 16;
+        // Due to frame reordering and driver capture DPB minimums (e.g. qcom-venus
+        // reports V4L2_CID_MIN_BUFFERS_FOR_CAPTURE up to 18, requiring 18 + 4 = 22
+        // output buffers) plus Android 15+ removing mRenderingDepth from
+        // CCodecBufferChannel (maxDequeueBuffers = outputDelay + 4), advertise 22
+        // so BufferQueue commits maxDequeueCount = 26 (> 22) without starving
+        // VideoFramePool.
+        return 22;
     case VideoCodec::HEVC:
-        return 16;
+        return 22;
     case VideoCodec::VP8:
         // The decoder might held a few frames as a reference for decoding. Since Android T
         // the Codec2 is more prone to timeout the component if one is not producing frames. This
