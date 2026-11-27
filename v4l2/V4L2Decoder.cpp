@@ -8,7 +8,9 @@
 
 #include <v4l2_codec2/v4l2/V4L2Decoder.h>
 
+#include <linux/dma-buf.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 
 #include <algorithm>
 #include <vector>
@@ -541,8 +543,16 @@ void V4L2Decoder::pumpDecodeRequest() {
               request.buffer->offset);
         inputBuffer->setPlaneDataOffset(0, request.buffer->offset);
         inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
+        const int inputFd = request.buffer->dmabuf.handle()->data[0];
+        // Flush CPU cache for non-coherent V4L2 devices (e.g. qcom-venus) since
+        // C2DmaBufAllocator allocates cached system-heap buffers without
+        // issuing DMA_BUF_IOCTL_SYNC and vb2 skips cache sync on reused DMABUFs.
+        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE};
+        if (ioctl(inputFd, DMA_BUF_IOCTL_SYNC, &sync) != 0) {
+            ALOGW("DMA_BUF_IOCTL_SYNC failed for input fd=%d: %d", inputFd, errno);
+        }
         std::vector<int> fds;
-        fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
+        fds.push_back(inputFd);
         if (!std::move(*inputBuffer).queueDMABuf(fds)) {
             ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
             onError();

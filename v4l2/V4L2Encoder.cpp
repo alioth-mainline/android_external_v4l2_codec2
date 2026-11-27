@@ -7,7 +7,10 @@
 
 #include <v4l2_codec2/v4l2/V4L2Encoder.h>
 
+#include <errno.h>
+#include <linux/dma-buf.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 #include <optional>
 #include <vector>
 
@@ -803,6 +806,14 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
         fds.resize(1);
     }
 
+    // Flush CPU cache on input planes for non-coherent V4L2 devices (e.g. qcom-venus).
+    struct dma_buf_sync inputSync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE};
+    for (int fd : fds) {
+        if (fd >= 0 && ioctl(fd, DMA_BUF_IOCTL_SYNC, &inputSync) != 0) {
+            ALOGW("DMA_BUF_IOCTL_SYNC failed for input fd=%d: %d", fd, errno);
+        }
+    }
+
     if (!std::move(*buffer).queueDMABuf(fds)) {
         ALOGE("Failed to queue input buffer using QueueDMABuf");
         onError();
@@ -841,8 +852,15 @@ bool V4L2Encoder::enqueueOutputBuffer() {
 
     size_t bufferId = buffer->bufferId();
 
+    const int outputFd = bitstreamBuffer->dmabuf->handle()->data[0];
+    // End CPU access on output bitstream before device DMA write on non-coherent devices.
+    struct dma_buf_sync outputSync = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ};
+    if (outputFd >= 0 && ioctl(outputFd, DMA_BUF_IOCTL_SYNC, &outputSync) != 0) {
+        ALOGW("DMA_BUF_IOCTL_SYNC failed for output fd=%d: %d", outputFd, errno);
+    }
+
     std::vector<int> fds;
-    fds.push_back(bitstreamBuffer->dmabuf->handle()->data[0]);
+    fds.push_back(outputFd);
     if (!std::move(*buffer).queueDMABuf(fds)) {
         ALOGE("Failed to queue output buffer using QueueDMABuf");
         onError();
@@ -940,6 +958,13 @@ bool V4L2Encoder::dequeueOutputBuffer() {
     std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
             std::move(mOutputBuffers[buffer->bufferId()]);
     if (encodedDataSize > 0) {
+        // Invalidate CPU cache on output bitstream for non-coherent V4L2 devices
+        // (e.g. qcom-venus) before CPU reads or hands it to the client.
+        const int outputFd = bitstreamBuffer->dmabuf->handle()->data[0];
+        struct dma_buf_sync outputSync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        if (outputFd >= 0 && ioctl(outputFd, DMA_BUF_IOCTL_SYNC, &outputSync) != 0) {
+            ALOGW("DMA_BUF_IOCTL_SYNC failed for output fd=%d: %d", outputFd, errno);
+        }
         if (!mInjectParamsBeforeIDR) {
             // No need to inject SPS or PPS before IDR frames, we can just return the buffer as-is.
             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),
