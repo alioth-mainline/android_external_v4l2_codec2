@@ -322,6 +322,10 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     }
 
     const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
+    // Query compose/visible rect before VIDIOC_S_FMT(CAPTURE), since some
+    // drivers (e.g. qcom-venus) reset inst->crop to coded size on CAPTURE S_FMT
+    // after V4L2_EVENT_SOURCE_CHANGE.
+    const Rect preSetFmtVisibleRect = getVisibleRect(codedSize);
     if (!setupOutputFormat(codedSize, format->fmt.pix_mp.pixelformat)) {
         return false;
     }
@@ -332,6 +336,11 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     }
     mCodedSize.set(adjustedFormat->fmt.pix_mp.width, adjustedFormat->fmt.pix_mp.height);
     mVisibleRect = getVisibleRect(mCodedSize);
+    if (mVisibleRect == Rect(mCodedSize.width, mCodedSize.height) &&
+        !preSetFmtVisibleRect.isEmpty() &&
+        contains(Rect(mCodedSize.width, mCodedSize.height), preSetFmtVisibleRect)) {
+        mVisibleRect = preSetFmtVisibleRect;
+    }
 
     ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
           toString(mCodedSize).c_str(), toString(mVisibleRect).c_str());
