@@ -7,6 +7,7 @@
 
 #include <v4l2_codec2/v4l2/V4L2Encoder.h>
 
+#include <algorithm>
 #include <errno.h>
 #include <linux/dma-buf.h>
 #include <stdint.h>
@@ -517,7 +518,9 @@ bool V4L2Encoder::configureInputFormat(VideoPixelFormat inputFormat, uint32_t st
         return false;
     }
     uint32_t AdjustedOutputBufferSize = outputFormat.first->fmt.pix_mp.plane_fmt[0].sizeimage;
-    if (mOutputBufferSize != AdjustedOutputBufferSize) {
+    // Never shrink mOutputBufferSize below the previously negotiated size: qcom-venus
+    // G_FMT(CAPTURE) recomputes minimum framesz while REQBUFS keeps max(framesz, S_FMT sizeimage).
+    if (AdjustedOutputBufferSize > mOutputBufferSize) {
         mOutputBufferSize = AdjustedOutputBufferSize;
         ALOGV("Output buffer size adjusted to: %u", mOutputBufferSize);
     }
@@ -842,8 +845,10 @@ bool V4L2Encoder::enqueueOutputBuffer() {
         return false;
     }
 
+    const uint32_t outputBufferSize =
+            std::max<uint32_t>(mOutputBufferSize, static_cast<uint32_t>(buffer->getPlaneSize(0)));
     std::unique_ptr<BitstreamBuffer> bitstreamBuffer;
-    mFetchOutputBufferCb.Run(mOutputBufferSize, &bitstreamBuffer);
+    mFetchOutputBufferCb.Run(outputBufferSize, &bitstreamBuffer);
     if (!bitstreamBuffer) {
         ALOGE("Failed to fetch output block");
         onError();
