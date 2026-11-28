@@ -65,12 +65,12 @@ bool V4L2EncodeComponent::initializeEncoder() {
     // Get the requested profile and level.
     C2Config::profile_t outputProfile = mInterface->getOutputProfile();
 
-    // CSD only needs to be extracted when using an H.264 profile.
-    mExtractCSD = isH264Profile(outputProfile);
+    // CSD needs to be extracted for H.264 (SPS+PPS) and HEVC (VPS+SPS+PPS).
+    mExtractCSD = isH264Profile(outputProfile) || isHEVCProfile(outputProfile);
 
-    std::optional<uint8_t> h264Level;
-    if (isH264Profile(outputProfile)) {
-        h264Level = c2LevelToV4L2Level(mInterface->getOutputLevel());
+    std::optional<uint8_t> outputLevel;
+    if (isH264Profile(outputProfile) || isHEVCProfile(outputProfile)) {
+        outputLevel = c2LevelToV4L2Level(mInterface->getOutputLevel());
     }
 
     // Get the stride used by the C2 framework, as this might be different from the stride used by
@@ -95,7 +95,7 @@ bool V4L2EncodeComponent::initializeEncoder() {
     mBitrate = mInterface->getBitrate();
 
     mEncoder = V4L2Encoder::create(
-            outputProfile, h264Level, mInterface->getInputVisibleSize(), *stride,
+            outputProfile, outputLevel, mInterface->getInputVisibleSize(), *stride,
             mInterface->getKeyFramePeriod(), mBitrateMode, mBitrate,
             mBitrate * VideoEncoder::kPeakBitrateMultiplier,
             ::base::BindRepeating(&V4L2EncodeComponent::fetchOutputBlock, mWeakThis),

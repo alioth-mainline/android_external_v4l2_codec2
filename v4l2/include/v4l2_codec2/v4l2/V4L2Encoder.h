@@ -101,6 +101,9 @@ private:
     // Configure required and optional H.264 controls on the V4L2 device.
     bool configureH264(C2Config::profile_t outputProfile,
                        std::optional<const uint8_t> outputH264Level);
+    // Configure required and optional HEVC controls on the V4L2 device.
+    bool configureHEVC(C2Config::profile_t outputProfile,
+                       std::optional<const uint8_t> outputHEVCLevel);
     // Configure the specified bitrate mode on the V4L2 device.
     bool configureBitrateMode(C2Config::bitrate_mode_t bitrateMode);
 
@@ -160,9 +163,11 @@ private:
     // Key frame counter, a key frame will be requested each time it reaches zero.
     uint32_t mKeyFrameCounter = 0;
 
-    // Whether we need to manually cache and prepend SPS and PPS to IDR frames.
+    // Whether we need to manually cache and prepend VPS/SPS/PPS to IDR frames.
     bool mInjectParamsBeforeIDR = false;
-    // The latest cached SPS and PPS (without H.264 start code).
+    bool mIsHEVC = false;
+    // The latest cached VPS (HEVC), SPS and PPS (without Annex-B start code).
+    std::vector<uint8_t> mCachedVPS;
     std::vector<uint8_t> mCachedSPS;
     std::vector<uint8_t> mCachedPPS;
 

@@ -613,12 +613,58 @@ bool V4L2Encoder::configureDevice(C2Config::profile_t outputProfile,
     mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1),
                                                 V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)});
 
-    // All controls below are H.264-specific, so we can return here if the profile is not H.264.
+    // Codec-specific controls for H.264 / HEVC.
     if (outputProfile >= C2Config::PROFILE_AVC_BASELINE &&
         outputProfile <= C2Config::PROFILE_AVC_ENHANCED_MULTIVIEW_DEPTH_HIGH) {
+        mIsHEVC = false;
         return configureH264(outputProfile, outputH264Level);
     }
+    if (isHEVCProfile(outputProfile)) {
+        mIsHEVC = true;
+        return configureHEVC(outputProfile, outputH264Level);
+    }
 
+    return true;
+}
+
+bool V4L2Encoder::configureHEVC(C2Config::profile_t outputProfile,
+                                std::optional<const uint8_t> outputHEVCLevel) {
+    if (mDevice->isCtrlExposed(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR)) {
+        if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                                  {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1)})) {
+            ALOGE("Failed to configure device to prepend VPS/SPS/PPS to each IDR");
+            return false;
+        }
+        mInjectParamsBeforeIDR = false;
+        ALOGV("Device supports prepending VPS/SPS/PPS to each IDR");
+    } else {
+        mInjectParamsBeforeIDR = true;
+        ALOGV("Device doesn't support prepending VPS/SPS/PPS to IDR, injecting manually.");
+    }
+
+    const int32_t profile = V4L2Device::c2ProfileToV4L2HEVCProfile(outputProfile);
+    if (profile < 0) {
+        ALOGE("Trying to set invalid HEVC profile");
+        return false;
+    }
+    if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                              {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_PROFILE, profile)})) {
+        ALOGE("Failed setting HEVC profile to %u", outputProfile);
+        return false;
+    }
+
+    std::vector<V4L2ExtCtrl> hevcCtrls;
+    hevcCtrls.emplace_back(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0);
+    hevcCtrls.emplace_back(V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP, 51);
+
+    int32_t hevcLevel =
+            static_cast<int32_t>(outputHEVCLevel.value_or(V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1));
+    hevcCtrls.emplace_back(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, hevcLevel);
+
+    hevcCtrls.emplace_back(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+                           V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, std::move(hevcCtrls));
     return true;
 }
 
@@ -980,18 +1026,23 @@ bool V4L2Encoder::dequeueOutputBuffer() {
             C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
                     bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
             C2ReadView readView = constBlock.map().get();
-            extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
+            if (mIsHEVC) {
+                extractHEVCVPSSPSPPS(readView.data(), encodedDataSize, &mCachedVPS, &mCachedSPS,
+                                     &mCachedPPS);
+            } else {
+                extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
+            }
             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),
                                     buffer->isKeyframe(), std::move(bitstreamBuffer));
         } else {
-            // We need to inject our cached SPS and PPS NAL units to the IDR frame. It's possible
-            // this frame already has SPS and PPS NAL units attached, in which case we only need to
-            // update our cached SPS and PPS.
+            // We need to inject our cached parameter set NAL units to the IDR frame. It's possible
+            // this frame already has parameter set NAL units attached, in which case we only need
+            // to update our cache.
             C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
                     bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
             C2ReadView readView = constBlock.map().get();
 
-            // Allocate a new buffer to copy the data with prepended SPS and PPS into.
+            // Allocate a new buffer to copy the data with prepended parameter sets into.
             std::unique_ptr<BitstreamBuffer> prependedBitstreamBuffer;
             mFetchOutputBufferCb.Run(mOutputBufferSize, &prependedBitstreamBuffer);
             if (!prependedBitstreamBuffer) {
@@ -1002,8 +1053,13 @@ bool V4L2Encoder::dequeueOutputBuffer() {
             C2WriteView writeView = prependedBitstreamBuffer->dmabuf->map().get();
 
             // If there is not enough space in the output buffer just return the original buffer.
-            size_t newSize = prependSPSPPSToIDR(readView.data(), encodedDataSize, writeView.data(),
-                                                writeView.size(), &mCachedSPS, &mCachedPPS);
+            size_t newSize = mIsHEVC
+                                     ? prependHEVCParamsToIDR(readView.data(), encodedDataSize,
+                                                              writeView.data(), writeView.size(),
+                                                              &mCachedVPS, &mCachedSPS, &mCachedPPS)
+                                     : prependSPSPPSToIDR(readView.data(), encodedDataSize,
+                                                          writeView.data(), writeView.size(),
+                                                          &mCachedSPS, &mCachedPPS);
             if (newSize > 0) {
                 mOutputBufferDoneCb.Run(newSize, timestamp.InMicroseconds(), buffer->isKeyframe(),
                                         std::move(prependedBitstreamBuffer));

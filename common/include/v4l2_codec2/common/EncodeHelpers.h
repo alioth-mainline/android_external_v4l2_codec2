@@ -39,6 +39,11 @@ struct VideoEncoderAcceleratorConfig {
 // Convert the specified C2Config level to a V4L2 level.
 uint8_t c2LevelToV4L2Level(C2Config::level_t level);
 
+inline bool isHEVCProfile(C2Config::profile_t profile) {
+    return (profile >= C2Config::PROFILE_HEVC_MAIN &&
+            profile <= C2Config::PROFILE_HEVC_3D_MAIN);
+}
+
 // Get the specified graphics block in YCbCr format.
 android_ycbcr getGraphicBlockInfo(const C2ConstGraphicBlock& block);
 
@@ -48,17 +53,30 @@ android_ycbcr getGraphicBlockInfo(const C2ConstGraphicBlock& block);
 bool extractSPSPPS(const uint8_t* data, size_t length, std::vector<uint8_t>* sps,
                    std::vector<uint8_t>* pps);
 
+// Try to extract VPS, SPS and PPS NAL units from the specified HEVC |data| stream.
+bool extractHEVCVPSSPSPPS(const uint8_t* data, size_t length, std::vector<uint8_t>* vps,
+                          std::vector<uint8_t>* sps, std::vector<uint8_t>* pps);
+
 // When encoding a video the codec-specific data (CSD; e.g. SPS and PPS for H264 encoding) will be
 // concatenated to the first encoded slice. This function extracts the CSD out of the bitstream and
 // stores it into |csd|. Returns whether extracting CSD info was successful.
 bool extractCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd, const uint8_t* data,
                     size_t length);
 
+// Extract HEVC codec-specific data (VPS, SPS, PPS) from the bitstream into |csd|.
+bool extractHEVCCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
+                        const uint8_t* data, size_t length);
+
 // Prepend the specified |sps| and |pps| NAL units (without start codes) to the H.264 |data| stream.
 // The result is copied into |dst|. The provided |sps| and |pps| data will be updated if an SPS or
 // PPS NAL unit is encountered. Returns the size of the new data, will be 0 if an error occurred.
 size_t prependSPSPPSToIDR(const uint8_t* src, size_t srcSize, uint8_t* dst, size_t dstSize,
                           std::vector<uint8_t>* sps, std::vector<uint8_t>* pps);
+
+// Prepend the specified |vps|, |sps|, and |pps| NAL units to an HEVC IDR frame.
+size_t prependHEVCParamsToIDR(const uint8_t* src, size_t srcSize, uint8_t* dst, size_t dstSize,
+                              std::vector<uint8_t>* vps, std::vector<uint8_t>* sps,
+                              std::vector<uint8_t>* pps);
 
 }  // namespace android
 

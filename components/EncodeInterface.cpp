@@ -157,6 +157,31 @@ C2R EncodeInterface::VP9ProfileLevelSetter(bool /*mayBlock*/,
     return C2R::Ok();
 }
 
+C2R EncodeInterface::HEVCProfileLevelSetter(bool /*mayBlock*/,
+                                            C2P<C2StreamProfileLevelInfo::output>& info,
+                                            const C2P<C2StreamPictureSizeInfo::input>& /*videoSize*/,
+                                            const C2P<C2StreamFrameRateInfo::output>& /*frameRate*/,
+                                            const C2P<C2StreamBitrateInfo::output>& /*bitrate*/) {
+    constexpr C2Config::profile_t defaultMinProfile = C2Config::PROFILE_HEVC_MAIN;
+    if (!info.F(info.v.profile).supportsAtAll(info.v.profile) ||
+        info.v.profile < defaultMinProfile) {
+        if (info.F(info.v.profile).supportsAtAll(defaultMinProfile)) {
+            ALOGV("Set HEVC profile to default (%u) instead.", defaultMinProfile);
+            info.set().profile = defaultMinProfile;
+        } else {
+            ALOGE("Unable to set either requested HEVC profile (%u) or default profile (%u).",
+                  info.v.profile, defaultMinProfile);
+            return C2R(C2SettingResultBuilder::BadValue(info.F(info.v.profile)));
+        }
+    }
+    if (!info.F(info.v.level).supportsAtAll(info.v.level)) {
+        ALOGV("Adjusting unsupported HEVC level (%u) to LEVEL_HEVC_MAIN_4_1.", info.v.level);
+        info.set().level = C2Config::LEVEL_HEVC_MAIN_4_1;
+    }
+
+    return C2R::Ok();
+}
+
 // static
 C2R EncodeInterface::SizeSetter(bool mayBlock, C2P<C2StreamPictureSizeInfo::input>& videoSize) {
     (void)mayBlock;
@@ -302,6 +327,34 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_VP9_6_1,
                                                  C2Config::LEVEL_VP9_6_2})})
                         .withSetter(VP9ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
+                        .build());
+    } else if (caps.codec == VideoCodec::HEVC) {
+        outputMime = MEDIA_MIMETYPE_VIDEO_HEVC;
+        C2Config::profile_t minProfile = static_cast<C2Config::profile_t>(
+                *std::min_element(profiles.begin(), profiles.end()));
+        addParameter(
+                DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                        .withDefault(new C2StreamProfileLevelInfo::output(
+                                0u, minProfile, C2Config::LEVEL_HEVC_MAIN_4_1))
+                        .withFields(
+                                {C2F(mProfileLevel, profile).oneOf(profiles),
+                                 C2F(mProfileLevel, level)
+                                         .oneOf({C2Config::LEVEL_HEVC_MAIN_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_2,
+                                                 C2Config::LEVEL_HEVC_MAIN_2_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_3,
+                                                 C2Config::LEVEL_HEVC_MAIN_3_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_4,
+                                                 C2Config::LEVEL_HEVC_MAIN_4_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_5,
+                                                 C2Config::LEVEL_HEVC_MAIN_5_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_5_2,
+                                                 C2Config::LEVEL_HEVC_HIGH_4,
+                                                 C2Config::LEVEL_HEVC_HIGH_4_1,
+                                                 C2Config::LEVEL_HEVC_HIGH_5,
+                                                 C2Config::LEVEL_HEVC_HIGH_5_1,
+                                                 C2Config::LEVEL_HEVC_HIGH_5_2})})
+                        .withSetter(HEVCProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
                         .build());
     } else {
         ALOGE("Unsupported component name: %s", name.c_str());

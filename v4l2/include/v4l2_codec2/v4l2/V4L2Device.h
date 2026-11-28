@@ -361,8 +361,9 @@ public:
     // Calculates the largest plane's allocation size requested by a V4L2 device.
     static ui::Size allocatedSizeFromV4L2Format(const struct v4l2_format& format);
 
-    // Convert required H264 profile and level to V4L2 enums.
+    // Convert required H264 / HEVC profile and level to V4L2 enums.
     static int32_t c2ProfileToV4L2H264Profile(C2Config::profile_t profile);
+    static int32_t c2ProfileToV4L2HEVCProfile(C2Config::profile_t profile);
     static int32_t h264LevelIdcToV4L2H264Level(uint8_t levelIdc);
     static v4l2_mpeg_video_bitrate_mode c2BitrateModeToV4L2BitrateMode(
             C2Config::bitrate_mode_t bitrateMode);

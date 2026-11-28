@@ -1821,6 +1821,21 @@ int32_t V4L2Device::c2ProfileToV4L2H264Profile(C2Config::profile_t profile) {
 }
 
 // static
+int32_t V4L2Device::c2ProfileToV4L2HEVCProfile(C2Config::profile_t profile) {
+    switch (profile) {
+    case C2Config::PROFILE_HEVC_MAIN:
+        return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN;
+    case C2Config::PROFILE_HEVC_MAIN_STILL:
+        return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE;
+    case C2Config::PROFILE_HEVC_MAIN_10:
+        return V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10;
+    default:
+        ALOGE("Unsupported HEVC C2 profile: %u", profile);
+        return -1;
+    }
+}
+
+// static
 int32_t V4L2Device::h264LevelIdcToV4L2H264Level(uint8_t levelIdc) {
     switch (levelIdc) {
     case 10:

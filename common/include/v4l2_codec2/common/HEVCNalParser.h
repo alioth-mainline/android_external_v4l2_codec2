@@ -14,9 +14,12 @@ namespace android {
 // Helper class to parse HEVC NAL units from data.
 class HEVCNalParser : public NalParser {
 public:
-    // Type of a SPS NAL unit.
-    static constexpr uint8_t kIDRType = 19;  //IDR_W_RADL
+    // HEVC NAL unit types (ITU-T H.265 Table 7-1).
+    static constexpr uint8_t kIDRType = 19;      // IDR_W_RADL
+    static constexpr uint8_t kIDRNoLPType = 20;  // IDR_N_LP
+    static constexpr uint8_t kVPSType = 32;
     static constexpr uint8_t kSPSType = 33;
+    static constexpr uint8_t kPPSType = 34;
 
     HEVCNalParser(const uint8_t* data, size_t length);
     ~HEVCNalParser() = default;

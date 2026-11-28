@@ -15,6 +15,7 @@
 #include <utils/Log.h>
 
 #include <v4l2_codec2/common/H264NalParser.h>
+#include <v4l2_codec2/common/HEVCNalParser.h>
 
 namespace android {
 
@@ -78,6 +79,40 @@ uint8_t c2LevelToV4L2Level(C2Config::level_t level) {
         return V4L2_MPEG_VIDEO_H264_LEVEL_5_0;
     case C2Config::LEVEL_AVC_5_1:
         return V4L2_MPEG_VIDEO_H264_LEVEL_5_1;
+    case C2Config::LEVEL_HEVC_MAIN_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_1;
+    case C2Config::LEVEL_HEVC_MAIN_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_2;
+    case C2Config::LEVEL_HEVC_MAIN_2_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_2_1;
+    case C2Config::LEVEL_HEVC_MAIN_3:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_3;
+    case C2Config::LEVEL_HEVC_MAIN_3_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_3_1;
+    case C2Config::LEVEL_HEVC_MAIN_4:
+    case C2Config::LEVEL_HEVC_HIGH_4:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_4;
+    case C2Config::LEVEL_HEVC_MAIN_4_1:
+    case C2Config::LEVEL_HEVC_HIGH_4_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1;
+    case C2Config::LEVEL_HEVC_MAIN_5:
+    case C2Config::LEVEL_HEVC_HIGH_5:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5;
+    case C2Config::LEVEL_HEVC_MAIN_5_1:
+    case C2Config::LEVEL_HEVC_HIGH_5_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1;
+    case C2Config::LEVEL_HEVC_MAIN_5_2:
+    case C2Config::LEVEL_HEVC_HIGH_5_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5_2;
+    case C2Config::LEVEL_HEVC_MAIN_6:
+    case C2Config::LEVEL_HEVC_HIGH_6:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6;
+    case C2Config::LEVEL_HEVC_MAIN_6_1:
+    case C2Config::LEVEL_HEVC_HIGH_6_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6_1;
+    case C2Config::LEVEL_HEVC_MAIN_6_2:
+    case C2Config::LEVEL_HEVC_HIGH_6_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6_2;
     default:
         ALOGE("Unrecognizable C2 level (value = 0x%x)...", level);
         return 0;
@@ -200,6 +235,105 @@ size_t prependSPSPPSToIDR(const uint8_t* src, size_t srcSize, uint8_t* dst, size
         // Copy the NAL unit to the new output buffer.
         if (!copyNALUPrependingStartCode(parser.data(), parser.length(), &dst, &remainingDstSize)) {
             ALOGE("NAL unit does not fit in the provided output buffer");
+            return 0;
+        }
+    }
+
+    return dstSize - remainingDstSize;
+}
+
+bool extractHEVCVPSSPSPPS(const uint8_t* data, size_t length, std::vector<uint8_t>* vps,
+                          std::vector<uint8_t>* sps, std::vector<uint8_t>* pps) {
+    bool foundVPS = false;
+    bool foundSPS = false;
+    bool foundPPS = false;
+    HEVCNalParser parser(data, length);
+    while (!(foundVPS && foundSPS && foundPPS) && parser.locateNextNal()) {
+        if (parser.length() == 0) continue;
+        switch (parser.type()) {
+        case HEVCNalParser::kVPSType:
+            vps->resize(parser.length());
+            memcpy(vps->data(), parser.data(), parser.length());
+            foundVPS = true;
+            break;
+        case HEVCNalParser::kSPSType:
+            sps->resize(parser.length());
+            memcpy(sps->data(), parser.data(), parser.length());
+            foundSPS = true;
+            break;
+        case HEVCNalParser::kPPSType:
+            pps->resize(parser.length());
+            memcpy(pps->data(), parser.data(), parser.length());
+            foundPPS = true;
+            break;
+        }
+    }
+    return foundVPS && foundSPS && foundPPS;
+}
+
+bool extractHEVCCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
+                        const uint8_t* data, size_t length) {
+    csd->reset();
+
+    std::vector<uint8_t> vps;
+    std::vector<uint8_t> sps;
+    std::vector<uint8_t> pps;
+    if (!extractHEVCVPSSPSPPS(data, length, &vps, &sps, &pps)) {
+        return false;
+    }
+
+    size_t configDataLength = vps.size() + sps.size() + pps.size() + (3u * kH264StartCodeSize);
+    ALOGV("Extracted HEVC codec config data: length=%zu", configDataLength);
+
+    *csd = C2StreamInitDataInfo::output::AllocUnique(configDataLength, 0u);
+    uint8_t* csdBuffer = (*csd)->m.value;
+    return copyNALUPrependingStartCode(vps.data(), vps.size(), &csdBuffer, &configDataLength) &&
+           copyNALUPrependingStartCode(sps.data(), sps.size(), &csdBuffer, &configDataLength) &&
+           copyNALUPrependingStartCode(pps.data(), pps.size(), &csdBuffer, &configDataLength);
+}
+
+size_t prependHEVCParamsToIDR(const uint8_t* src, size_t srcSize, uint8_t* dst, size_t dstSize,
+                              std::vector<uint8_t>* vps, std::vector<uint8_t>* sps,
+                              std::vector<uint8_t>* pps) {
+    bool foundStreamParams = false;
+    size_t remainingDstSize = dstSize;
+    HEVCNalParser parser(src, srcSize);
+    while (parser.locateNextNal()) {
+        if (parser.length() == 0) continue;
+        switch (parser.type()) {
+        case HEVCNalParser::kVPSType:
+            vps->resize(parser.length());
+            memcpy(vps->data(), parser.data(), parser.length());
+            foundStreamParams = true;
+            break;
+        case HEVCNalParser::kSPSType:
+            sps->resize(parser.length());
+            memcpy(sps->data(), parser.data(), parser.length());
+            foundStreamParams = true;
+            break;
+        case HEVCNalParser::kPPSType:
+            pps->resize(parser.length());
+            memcpy(pps->data(), parser.data(), parser.length());
+            foundStreamParams = true;
+            break;
+        case HEVCNalParser::kIDRType:
+        case HEVCNalParser::kIDRNoLPType:
+            if (foundStreamParams) break;
+            if (vps->empty() || sps->empty() || pps->empty()) {
+                ALOGE("No cached HEVC VPS/SPS/PPS available to inject before IDR");
+                return 0;
+            }
+            if (!copyNALUPrependingStartCode(vps->data(), vps->size(), &dst, &remainingDstSize) ||
+                !copyNALUPrependingStartCode(sps->data(), sps->size(), &dst, &remainingDstSize) ||
+                !copyNALUPrependingStartCode(pps->data(), pps->size(), &dst, &remainingDstSize)) {
+                ALOGE("Not enough space to inject HEVC VPS/SPS/PPS before IDR");
+                return 0;
+            }
+            break;
+        }
+
+        if (!copyNALUPrependingStartCode(parser.data(), parser.length(), &dst, &remainingDstSize)) {
+            ALOGE("HEVC NAL unit does not fit in the provided output buffer");
             return 0;
         }
     }
