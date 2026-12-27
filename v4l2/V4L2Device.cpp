@@ -946,7 +946,7 @@ bool V4L2Queue::queueBuffer(struct v4l2_buffer* v4l2Buffer) {
 
     int ret = mDevice->ioctl(VIDIOC_QBUF, v4l2Buffer);
     if (ret) {
-        ALOGEQ("VIDIOC_QBUF failed");
+        ALOGEQ("VIDIOC_QBUF failed: %s (%d)", strerror(errno), errno);
         return false;
     }
 

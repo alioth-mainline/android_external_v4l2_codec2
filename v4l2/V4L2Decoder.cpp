@@ -11,6 +11,7 @@
 #include <linux/dma-buf.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <vector>
@@ -202,10 +203,18 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
         return false;
     }
 
-    // Setup the input format. Pass (0, 0) explicitly because android::ui::Size()
-    // defaults to (-1, -1), which wraps to UINT32_MAX in v4l2_pix_format_mplane
-    // and clamps to max resolution (e.g. 8192x8192) in qcom-venus.
-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(0, 0), inputBufferSize, 0);
+    // Setup the input format. Pass (0, 0) and sizeimage=0 explicitly because:
+    // 1. android::ui::Size() defaults to (-1, -1), which wraps to UINT32_MAX in
+    //    v4l2_pix_format_mplane and clamps to max resolution (e.g. 8192x8192) in
+    //    qcom-venus.
+    // 2. The input queue uses V4L2_MEMORY_DMABUF and Android's CCodec may
+    //    allocate client-sized C2LinearBlock DMABUFs smaller than the
+    //    component's default maxInputSize (e.g. 345 KB vs 2 MB). Passing
+    //    sizeimage=0 lets the driver pick its minimal floor so smaller client
+    //    DMABUFs are accepted by videobuf2, while pumpDecodeRequest() sets
+    //    each buffer's actual DMABUF length before VIDIOC_QBUF.
+    (void)inputBufferSize;
+    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(0, 0), 0, 0);
     if (!format) {
         ALOGE("Failed to call IOCTL to set input format.");
         return false;
@@ -540,10 +549,15 @@ void V4L2Decoder::pumpDecodeRequest() {
         const int32_t bitstreamId = request.buffer->id;
         ALOGV("QBUF to input queue, bitstreadId=%d", bitstreamId);
         inputBuffer->setTimeStamp({.tv_sec = bitstreamId});
+        const int inputFd = request.buffer->dmabuf.handle()->data[0];
+        const off_t dmabufSize = lseek(inputFd, 0, SEEK_END);
+        if (dmabufSize > 0) {
+            inputBuffer->setPlaneSize(0, static_cast<size_t>(dmabufSize));
+        }
         size_t planeSize = inputBuffer->getPlaneSize(0);
-        if (request.buffer->size > planeSize) {
+        if (request.buffer->offset + request.buffer->size > planeSize) {
             ALOGE("The input size (%zu) is not enough, we need %zu", planeSize,
-                  request.buffer->size);
+                  request.buffer->offset + request.buffer->size);
             onError();
             return;
         }
@@ -552,7 +566,6 @@ void V4L2Decoder::pumpDecodeRequest() {
               request.buffer->offset);
         inputBuffer->setPlaneDataOffset(0, request.buffer->offset);
         inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
-        const int inputFd = request.buffer->dmabuf.handle()->data[0];
         // Flush CPU cache for non-coherent V4L2 devices (e.g. qcom-venus) since
         // C2DmaBufAllocator allocates cached system-heap buffers without
         // issuing DMA_BUF_IOCTL_SYNC and vb2 skips cache sync on reused DMABUFs.
