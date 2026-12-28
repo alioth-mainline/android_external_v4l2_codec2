@@ -90,6 +90,37 @@ bool parseCodedColorAspects(const C2ConstLinearBlock& input, std::optional<Video
     return true;
 }
 
+bool parseHevcHdrStaticInfo(const C2ConstLinearBlock& input,
+                            C2StreamHdrStaticInfo::output* hdrStaticInfo) {
+    C2ReadView view = input.map().get();
+    HEVCNalParser parser(view.data(), view.capacity());
+    HEVCNalParser::HdrStaticMetadata meta;
+    if (!parser.findHdrStaticInfo(&meta)) return false;
+
+    if (meta.hasMasteringDisplay) {
+        hdrStaticInfo->mastering.red.x = meta.redX;
+        hdrStaticInfo->mastering.red.y = meta.redY;
+        hdrStaticInfo->mastering.green.x = meta.greenX;
+        hdrStaticInfo->mastering.green.y = meta.greenY;
+        hdrStaticInfo->mastering.blue.x = meta.blueX;
+        hdrStaticInfo->mastering.blue.y = meta.blueY;
+        hdrStaticInfo->mastering.white.x = meta.whiteX;
+        hdrStaticInfo->mastering.white.y = meta.whiteY;
+        hdrStaticInfo->mastering.maxLuminance = meta.maxLuminance;
+        hdrStaticInfo->mastering.minLuminance = meta.minLuminance;
+    }
+    if (meta.hasContentLightLevel) {
+        hdrStaticInfo->maxCll = meta.maxCll;
+        hdrStaticInfo->maxFall = meta.maxFall;
+    }
+    return true;
+}
+
+bool hasValidHdrStaticInfo(const std::shared_ptr<C2StreamHdrStaticInfo::output>& info) {
+    if (!info) return false;
+    return info->mastering.maxLuminance > 0.0f || info->maxCll > 0.0f || info->maxFall > 0.0f;
+}
+
 bool isWorkDone(const C2Work& work) {
     const int32_t bitstreamId = frameIndexToBitstreamId(work.input.ordinal.frameIndex);
 
@@ -186,9 +217,10 @@ std::unique_ptr<VideoFramePool> DecodeComponent::getVideoFramePool(const ui::Siz
     }
 
     // (b/157113946): Prevent malicious dynamic resolution change exhausts system memory.
-    constexpr int kMaximumSupportedArea = 4096 * 4096;
+    // Allow up to 8K (8192x4320) for SM8250+ Venus hardware decoders.
+    constexpr int kMaximumSupportedArea = 8192 * 4320;
     if (getArea(size).value_or(INT_MAX) > kMaximumSupportedArea) {
-        ALOGE("The output size (%dx%d) is larger than supported size (4096x4096)", size.width,
+        ALOGE("The output size (%dx%d) is larger than supported size (8192x4320)", size.width,
               size.height);
         reportError(C2_BAD_VALUE);
         return nullptr;
@@ -202,6 +234,14 @@ std::unique_ptr<VideoFramePool> DecodeComponent::getVideoFramePool(const ui::Siz
     if (status != C2_OK) {
         ALOGE("Graphic block allocator is invalid: %d", status);
         reportError(status);
+        return nullptr;
+    }
+
+    // UBWC is GPU/DPU-only; refuse it on CPU-readback GRALLOC byte-buffer pools
+    // so V4L2Decoder cleanly falls back to linear NV12.
+    if (pixelFormat == HalPixelFormat::YCBCR_420_SP_VENUS_UBWC &&
+        blockPool->getAllocatorId() == C2PlatformAllocatorStore::GRALLOC) {
+        ALOGI("Refusing UBWC for CPU-accessible GRALLOC pool; falling back to linear");
         return nullptr;
     }
 
@@ -447,6 +487,16 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
             mPendingColorAspectsChange = true;
             mPendingColorAspectsChangeFrameIndex = work->input.ordinal.frameIndex.peeku();
         }
+        if (mIntfImpl->getVideoCodec() == VideoCodec::HEVC) {
+            C2StreamHdrStaticInfo::output hdrInfo(0u);
+            if (parseHevcHdrStaticInfo(linearBlock, &hdrInfo)) {
+                std::vector<std::unique_ptr<C2SettingResult>> failures;
+                if (mIntfImpl->config({&hdrInfo}, C2_MAY_BLOCK, &failures) == C2_OK) {
+                    mPendingHdrStaticInfoChange = true;
+                    mPendingHdrStaticInfoChangeFrameIndex = work->input.ordinal.frameIndex.peeku();
+                }
+            }
+        }
     }
 
     processWorkBuffer(bitstreamId, linearBlock);
@@ -456,6 +506,18 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
     // If input.buffers is not empty, the buffer should have meaningful content inside.
     C2ConstLinearBlock linearBlock = work->input.buffers.front()->data().linearBlocks().front();
     ALOG_ASSERT(linearBlock.size() > 0u, "Input buffer of work(%d) is empty.", bitstreamId);
+
+    // HEVC HDR10 mastering display / CLL SEI often arrives on IDR access units rather than CSD.
+    if (!mIsSecure && mIntfImpl->getVideoCodec() == VideoCodec::HEVC) {
+        C2StreamHdrStaticInfo::output hdrInfo(0u);
+        if (parseHevcHdrStaticInfo(linearBlock, &hdrInfo)) {
+            std::vector<std::unique_ptr<C2SettingResult>> failures;
+            if (mIntfImpl->config({&hdrInfo}, C2_MAY_BLOCK, &failures) == C2_OK) {
+                mPendingHdrStaticInfoChange = true;
+                mPendingHdrStaticInfoChangeFrameIndex = work->input.ordinal.frameIndex.peeku();
+            }
+        }
+    }
 
     processWorkBuffer(bitstreamId, linearBlock);
 }
@@ -525,13 +587,23 @@ void DecodeComponent::onOutputFrameReady(std::unique_ptr<VideoFrame> frame) {
 
     C2ConstGraphicBlock constBlock = std::move(frame)->getGraphicBlock();
     std::shared_ptr<C2Buffer> buffer = C2Buffer::CreateGraphicBuffer(std::move(constBlock));
-    if (mPendingColorAspectsChange &&
-        work->input.ordinal.frameIndex.peeku() >= mPendingColorAspectsChangeFrameIndex) {
+    if (!mCurrentColorAspects ||
+        (mPendingColorAspectsChange &&
+         work->input.ordinal.frameIndex.peeku() >= mPendingColorAspectsChangeFrameIndex)) {
         mIntfImpl->queryColorAspects(&mCurrentColorAspects);
         mPendingColorAspectsChange = false;
     }
     if (mCurrentColorAspects) {
         buffer->setInfo(mCurrentColorAspects);
+    }
+    if (!mCurrentHdrStaticInfo ||
+        (mPendingHdrStaticInfoChange &&
+         work->input.ordinal.frameIndex.peeku() >= mPendingHdrStaticInfoChangeFrameIndex)) {
+        mIntfImpl->queryHdrStaticInfo(&mCurrentHdrStaticInfo);
+        mPendingHdrStaticInfoChange = false;
+    }
+    if (hasValidHdrStaticInfo(mCurrentHdrStaticInfo)) {
+        buffer->setInfo(mCurrentHdrStaticInfo);
     }
     work->worklets.front()->output.buffers.emplace_back(std::move(buffer));
 

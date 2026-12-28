@@ -20,6 +20,24 @@ public:
     static constexpr uint8_t kVPSType = 32;
     static constexpr uint8_t kSPSType = 33;
     static constexpr uint8_t kPPSType = 34;
+    static constexpr uint8_t kPrefixSEIType = 39;
+
+    struct HdrStaticMetadata {
+        bool hasMasteringDisplay = false;
+        bool hasContentLightLevel = false;
+        float redX = 0.0f;
+        float redY = 0.0f;
+        float greenX = 0.0f;
+        float greenY = 0.0f;
+        float blueX = 0.0f;
+        float blueY = 0.0f;
+        float whiteX = 0.0f;
+        float whiteY = 0.0f;
+        float maxLuminance = 0.0f;
+        float minLuminance = 0.0f;
+        float maxCll = 0.0f;
+        float maxFall = 0.0f;
+    };
 
     HEVCNalParser(const uint8_t* data, size_t length);
     ~HEVCNalParser() = default;
@@ -33,6 +51,9 @@ public:
 
     // Find the HEVC video's color aspects in the current SPS NAL.
     bool findCodedColorAspects(ColorAspects* colorAspects) override;
+
+    // Scan PREFIX_SEI NAL units for HDR10 mastering display (137) and CLL (144).
+    bool findHdrStaticInfo(HdrStaticMetadata* hdrStaticInfo);
 };
 
 }  // namespace android

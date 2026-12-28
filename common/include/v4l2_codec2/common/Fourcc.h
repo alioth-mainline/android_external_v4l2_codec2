@@ -113,6 +113,9 @@ public:
         // P010 single-planar format.
         // https://linuxtv.org/downloads/v4l-dvb-apis/userspace-api/v4l/pixfmt-yuv-planar.html
         P010 = composeFourcc('P', '0', '1', '0'),
+
+        // Qualcomm 8-bit compressed NV12 UBWC (V4L2_PIX_FMT_QC08C).
+        QC08 = composeFourcc('Q', '0', '8', 'C'),
     };
 
     explicit Fourcc(Fourcc::Value fourcc);

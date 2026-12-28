@@ -8,6 +8,7 @@
 #include <v4l2_codec2/common/HEVCNalParser.h>
 
 #include <algorithm>
+#include <vector>
 
 #include <media/stagefright/foundation/ABitReader.h>
 #include <utils/Log.h>
@@ -361,6 +362,91 @@ bool HEVCNalParser::findCodedColorAspects(ColorAspects* colorAspects) {
     }
 
     return false;  // The NAL unit doesn't contain color aspects info.
+}
+
+bool HEVCNalParser::findHdrStaticInfo(HdrStaticMetadata* hdrStaticInfo) {
+    if (!hdrStaticInfo) return false;
+
+    auto readU16BE = [](const uint8_t* p) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+    };
+    auto readU32BE = [](const uint8_t* p) -> uint32_t {
+        return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+               (static_cast<uint32_t>(p[2]) << 8) | p[3];
+    };
+
+    bool found = false;
+    while (locateNextNal()) {
+        if (type() != kPrefixSEIType) continue;
+        const uint8_t* nal = data();
+        const size_t nalLen = length();
+        if (nalLen <= 2) continue;
+
+        // Strip emulation prevention bytes (0x00 0x00 0x03 -> 0x00 0x00) after 2-byte NAL header.
+        std::vector<uint8_t> rbsp;
+        rbsp.reserve(nalLen - 2);
+        for (size_t i = 2; i < nalLen; ++i) {
+            if (i + 2 < nalLen && nal[i] == 0x00 && nal[i + 1] == 0x00 && nal[i + 2] == 0x03) {
+                rbsp.push_back(0x00);
+                rbsp.push_back(0x00);
+                i += 2;
+            } else {
+                rbsp.push_back(nal[i]);
+            }
+        }
+
+        size_t pos = 0;
+        while (pos < rbsp.size()) {
+            // Trailing RBSP stop bit (0x80) ends the SEI NAL.
+            if (rbsp[pos] == 0x80 && pos + 1 == rbsp.size()) break;
+
+            uint32_t payloadType = 0;
+            while (pos < rbsp.size() && rbsp[pos] == 0xFF) {
+                payloadType += 255;
+                ++pos;
+            }
+            if (pos >= rbsp.size()) break;
+            payloadType += rbsp[pos++];
+
+            uint32_t payloadSize = 0;
+            while (pos < rbsp.size() && rbsp[pos] == 0xFF) {
+                payloadSize += 255;
+                ++pos;
+            }
+            if (pos >= rbsp.size()) break;
+            payloadSize += rbsp[pos++];
+
+            if (pos + payloadSize > rbsp.size()) break;
+
+            if (payloadType == 137 && payloadSize >= 24) {
+                // ITU-T H.265 D.2.28: display_primaries are ordered G, B, R.
+                const uint8_t* p = rbsp.data() + pos;
+                hdrStaticInfo->greenX = readU16BE(p + 0) / 50000.0f;
+                hdrStaticInfo->greenY = readU16BE(p + 2) / 50000.0f;
+                hdrStaticInfo->blueX = readU16BE(p + 4) / 50000.0f;
+                hdrStaticInfo->blueY = readU16BE(p + 6) / 50000.0f;
+                hdrStaticInfo->redX = readU16BE(p + 8) / 50000.0f;
+                hdrStaticInfo->redY = readU16BE(p + 10) / 50000.0f;
+                hdrStaticInfo->whiteX = readU16BE(p + 12) / 50000.0f;
+                hdrStaticInfo->whiteY = readU16BE(p + 14) / 50000.0f;
+                hdrStaticInfo->maxLuminance = readU32BE(p + 16) / 10000.0f;
+                hdrStaticInfo->minLuminance = readU32BE(p + 20) / 10000.0f;
+                hdrStaticInfo->hasMasteringDisplay = true;
+                found = true;
+            } else if (payloadType == 144 && payloadSize >= 4) {
+                // ITU-T H.265 D.2.35: content_light_level_info.
+                const uint8_t* p = rbsp.data() + pos;
+                hdrStaticInfo->maxCll = static_cast<float>(readU16BE(p + 0));
+                hdrStaticInfo->maxFall = static_cast<float>(readU16BE(p + 2));
+                hdrStaticInfo->hasContentLightLevel = true;
+                found = true;
+            }
+
+            pos += payloadSize;
+        }
+    }
+
+    return found;
 }
 
 }  // namespace android

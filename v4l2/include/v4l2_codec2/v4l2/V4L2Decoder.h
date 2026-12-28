@@ -88,7 +88,8 @@ private:
     void serviceDeviceTask(bool event);
     bool dequeueResolutionChangeEvent();
     bool changeResolution();
-    bool setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt);
+    bool setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt,
+                           bool allowUbwc = true);
 
     void tryFetchVideoFrame();
     void onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> frameWithBlockId);

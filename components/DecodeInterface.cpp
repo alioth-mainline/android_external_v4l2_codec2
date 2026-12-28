@@ -410,9 +410,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
                     .withSetter(DefaultColorAspectsSetter)
                     .build());
 
-    // At this moment v4l2_codec2 support decoding this information only for
-    // unprotected H264 and both protected and unprotected HEVC.
-    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC) {
+    // Enable color aspects for unprotected H264, HEVC, and VP9 (VP9 uses
+    // container-provided default color aspects for BT.2020/PQ/HLG HDR).
+    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC ||
+        mVideoCodec == VideoCodec::VP9) {
         addParameter(DefineParam(mColorAspects, C2_PARAMKEY_COLOR_ASPECTS)
                              .withDefault(new C2StreamColorAspectsInfo::output(
                                      0u, C2Color::RANGE_UNSPECIFIED, C2Color::PRIMARIES_UNSPECIFIED,
@@ -433,6 +434,39 @@ DecodeInterface::DecodeInterface(const std::string& name,
                                          mCodedColorAspects)
                              .build());
     }
+
+    // HDR10 static metadata (mastering display + MaxCLL/MaxFALL) for HEVC and VP9.
+    if (mVideoCodec == VideoCodec::HEVC || mVideoCodec == VideoCodec::VP9) {
+        auto defaultHdr = std::make_shared<C2StreamHdrStaticInfo::output>(0u);
+        defaultHdr->mastering = {
+                .red = {.x = 0.0f, .y = 0.0f},
+                .green = {.x = 0.0f, .y = 0.0f},
+                .blue = {.x = 0.0f, .y = 0.0f},
+                .white = {.x = 0.0f, .y = 0.0f},
+                .maxLuminance = 0.0f,
+                .minLuminance = 0.0f,
+        };
+        defaultHdr->maxCll = 0.0f;
+        defaultHdr->maxFall = 0.0f;
+        addParameter(DefineParam(mHdrStaticInfo, C2_PARAMKEY_HDR_STATIC_INFO)
+                             .withDefault(defaultHdr)
+                             .withFields({C2F(mHdrStaticInfo, mastering.red.x).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.red.y).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.green.x).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.green.y).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.blue.x).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.blue.y).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.white.x).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.white.y).inRange(0, 1),
+                                          C2F(mHdrStaticInfo, mastering.maxLuminance)
+                                                  .inRange(0, 65535),
+                                          C2F(mHdrStaticInfo, mastering.minLuminance)
+                                                  .inRange(0, 65535),
+                                          C2F(mHdrStaticInfo, maxCll).inRange(0, 65535),
+                                          C2F(mHdrStaticInfo, maxFall).inRange(0, 65535)})
+                             .withSetter(HdrStaticInfoSetter)
+                             .build());
+    }
 }
 
 size_t DecodeInterface::getInputBufferSize() const {
@@ -450,6 +484,22 @@ c2_status_t DecodeInterface::queryColorAspects(
         *targetColorAspects = std::move(colorAspects);
     }
     return status;
+}
+
+c2_status_t DecodeInterface::queryHdrStaticInfo(
+        std::shared_ptr<C2StreamHdrStaticInfo::output>* targetHdrStaticInfo) {
+    auto hdrStaticInfo = std::make_unique<C2StreamHdrStaticInfo::output>(0u);
+    c2_status_t status = query({hdrStaticInfo.get()}, {}, C2_DONT_BLOCK, nullptr);
+    if (status == C2_OK) {
+        *targetHdrStaticInfo = std::move(hdrStaticInfo);
+    }
+    return status;
+}
+
+// static
+C2R DecodeInterface::HdrStaticInfoSetter(bool /* mayBlock */,
+                                         C2P<C2StreamHdrStaticInfo::output>& /* me */) {
+    return C2R::Ok();
 }
 
 uint32_t DecodeInterface::getOutputDelay(VideoCodec codec) {

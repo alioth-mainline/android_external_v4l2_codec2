@@ -19,6 +19,7 @@
 #include <base/bind.h>
 #include <base/files/scoped_file.h>
 #include <base/memory/ptr_util.h>
+#include <cutils/properties.h>
 #include <log/log.h>
 #include <utils/Trace.h>
 
@@ -825,13 +826,30 @@ bool V4L2Decoder::changeResolution() {
     // Release the previous VideoFramePool before getting a new one to guarantee only one pool
     // exists at the same time.
     mVideoFramePool.reset();
-    // Use flexible pixel 420 format YCBCR_420_888 for 8-bit and P010 for 10-bit.
+    // Use flexible pixel 420 format YCBCR_420_888 for 8-bit, P010 for 10-bit,
+    // or VENUS_UBWC when opt-in QC08C compressed output was negotiated.
     const std::optional<struct v4l2_format> format = getFormatInfo();
-    HalPixelFormat outputFormat = format->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_P010
-                                          ? HalPixelFormat::YCBCR_P010
-                                          : HalPixelFormat::YCBCR_420_888;
+    HalPixelFormat outputFormat = HalPixelFormat::YCBCR_420_888;
+    if (format->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_P010) {
+        outputFormat = HalPixelFormat::YCBCR_P010;
+    } else if (format->fmt.pix_mp.pixelformat == Fourcc::QC08) {
+        outputFormat = HalPixelFormat::YCBCR_420_SP_VENUS_UBWC;
+    }
     mVideoFramePool =
             mGetPoolCb.Run(mCodedSize, outputFormat, mOutputQueue->allocatedBuffersCount());
+    if (!mVideoFramePool && outputFormat == HalPixelFormat::YCBCR_420_SP_VENUS_UBWC) {
+        // Fallback to linear NV12 when UBWC is rejected (e.g. CPU-readback byte-buffer pool).
+        ALOGI("UBWC pool unavailable; falling back to linear NV12");
+        if (mOutputQueue->isStreaming()) mOutputQueue->streamoff();
+        if (mOutputQueue->allocatedBuffersCount() > 0) mOutputQueue->deallocateBuffers();
+        if (setupOutputFormat(mCodedSize, V4L2_PIX_FMT_NV12, /*allowUbwc=*/false) &&
+            mOutputQueue->allocateBuffers(mMinNumOutputBuffers, V4L2_MEMORY_DMABUF) > 0 &&
+            mOutputQueue->streamon()) {
+            outputFormat = HalPixelFormat::YCBCR_420_888;
+            mVideoFramePool = mGetPoolCb.Run(mCodedSize, outputFormat,
+                                             mOutputQueue->allocatedBuffersCount());
+        }
+    }
     if (!mVideoFramePool) {
         ALOGE("Failed to get block pool with size: %s", toString(mCodedSize).c_str());
         return false;
@@ -841,7 +859,22 @@ bool V4L2Decoder::changeResolution() {
     return true;
 }
 
-bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt) {
+bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt,
+                                    bool allowUbwc) {
+    const bool enableUbwc =
+            property_get_bool("ro.vendor.v4l2_codec2.decoder.enable_ubwc", false);
+    if (allowUbwc && enableUbwc && requestedpixfmt != V4L2_PIX_FMT_P010) {
+        const auto formats =
+                mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+        if (std::find(formats.begin(), formats.end(), static_cast<uint32_t>(Fourcc::QC08)) !=
+            formats.end()) {
+            if (mOutputQueue->setFormat(Fourcc::QC08, size, 0) != std::nullopt) {
+                ALOGI("Selected opt-in QC08C UBWC output format");
+                return true;
+            }
+        }
+    }
+
     if (requestedpixfmt != 0) {
         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
                       requestedpixfmt) != kSupportedOutputFourccs.end()) {

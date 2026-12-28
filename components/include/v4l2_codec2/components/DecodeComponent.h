@@ -134,7 +134,12 @@ protected:
     // |mCurrentColorAspects| from component interface and reset the flag.
     bool mPendingColorAspectsChange = false;
     // The record of frame index to update color aspects. Details as above.
-    uint64_t mPendingColorAspectsChangeFrameIndex;
+    uint64_t mPendingColorAspectsChangeFrameIndex = 0;
+
+    // HDR10 static metadata for current decoded output buffers (HEVC / VP9).
+    std::shared_ptr<C2StreamHdrStaticInfo::output> mCurrentHdrStaticInfo;
+    bool mPendingHdrStaticInfoChange = false;
+    uint64_t mPendingHdrStaticInfoChangeFrameIndex = 0;
 
     // The device task runner and its sequence checker. We should interact with
     // |mDevice| on this.

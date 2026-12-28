@@ -39,6 +39,8 @@ enum class HalPixelFormat : int32_t {
     YCBCR_P010 = static_cast<int32_t>(HPixelFormat::YCBCR_P010),
     // NV12 is not defined at PixelFormat, follow the convention to use fourcc value.
     NV12 = 0x3231564e,
+    // Qualcomm 8-bit NV12 UBWC (HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC).
+    YCBCR_420_SP_VENUS_UBWC = 0x7FA30C06,
 };
 const char* HalPixelFormatToString(HalPixelFormat format);
 
