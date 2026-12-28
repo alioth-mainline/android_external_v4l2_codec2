@@ -515,17 +515,15 @@ uint32_t DecodeInterface::getOutputDelay(VideoCodec codec) {
     case VideoCodec::HEVC:
         return 22;
     case VideoCodec::VP8:
-        // The decoder might held a few frames as a reference for decoding. Since Android T
-        // the Codec2 is more prone to timeout the component if one is not producing frames. This
-        // might especially occur when those frames are held for reference and playback/decoding
-        // is paused. With increased output delay we inform Codec2 not to timeout the component,
-        // if number of frames in components is less then the number of maximum reference frames
-        // that could be held by decoder.
-        // Reference: RFC 6386 Section 3. Compressed Frame Types
-        return 3;
+        // qcom-venus requests V4L2_CID_MIN_BUFFERS_FOR_CAPTURE + kNumExtraOutputBuffers(4)
+        // capture buffers; advertise 12 so Android 15+ BufferQueue (outputDelay + 4 = 16)
+        // never starves VideoFramePool.
+        return 12;
     case VideoCodec::VP9:
-        // Reference: https://www.webmproject.org/vp9/levels/
-        return 8;
+        // qcom-venus VP9 1080p/4K requests 9-11+ capture buffers (+ 4 extra = 13-15+);
+        // 8 gave BufferQueue only 12 slots and starved VideoFramePool on Instagram/YouTube
+        // VP9 streams. Advertise 18 (maxDequeueCount = 22) for headroom.
+        return 18;
     case VideoCodec::AV1:
         // Reference: TOTAL_REFS_PER_FRAME at
         // https://aomediacodec.github.io/av1-spec/#symbols-and-abbreviated-terms
