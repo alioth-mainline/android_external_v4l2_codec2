@@ -12,6 +12,7 @@
 #include <linux/dma-buf.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 #include <optional>
 #include <vector>
 
@@ -848,7 +849,14 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
         buffer->setPlaneDataOffset(0, planes[0].mOffset);
         bytesUsed += planes[0].mOffset;
         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
-        buffer->setPlaneSize(0, bytesUsed);
+        // Do not shrink plane length below the driver's negotiated sizeimage (e.g. qcom-venus
+        // page-aligns NV12 sizeimage while allocationSize() is unaligned); use the actual
+        // DMABUF length when available so videobuf2's min_length check passes.
+        const off_t dmabufSize = (!fds.empty() && fds[0] >= 0) ? lseek(fds[0], 0, SEEK_END) : -1;
+        const size_t planeLength =
+                (dmabufSize > 0) ? std::max<size_t>(bytesUsed, static_cast<size_t>(dmabufSize))
+                                 : std::max<size_t>(bytesUsed, buffer->getPlaneSize(0));
+        buffer->setPlaneSize(0, planeLength);
         buffer->setPlaneBytesUsed(0, bytesUsed);
         // We only have one memory plane so we shall submit only one FD. The others are duplicates
         // of the first one anyway.
