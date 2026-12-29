@@ -240,7 +240,17 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
     const int dstStrideY = outputLayout.planes[C2PlanarLayout::PLANE_Y].rowInc;
     const int dstStrideU = outputLayout.planes[C2PlanarLayout::PLANE_V].rowInc;   // only for I420
     const int dstStrideV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;   // only for I420
-    const int dstStrideUV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;  // only for NV12
+    int dstStrideUV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;        // only for NV12
+
+    if (mOutFormat == VideoPixelFormat::NV12) {
+        // Single-planar V4L2_PIX_FMT_NV12 encoders (e.g. qcom-venus) read the
+        // UV plane immediately at dstY + dstStrideY * mCodedSize.height.
+        // QTI Gralloc may pad Y scanlines beyond mCodedSize.height (e.g. for
+        // 1080x2400 screenrecord/scrcpy), which leaves a green band at the top
+        // and shifts chroma downward if UV is written at PLANE_U's padded offset.
+        dstUV = dstY + static_cast<size_t>(dstStrideY) * mCodedSize.height;
+        dstStrideUV = dstStrideY;
+    }
 
     if (inputLayout.type == C2PlanarLayout::TYPE_YUV) {
         const uint8_t* srcY = inputView.data()[C2PlanarLayout::PLANE_Y];
