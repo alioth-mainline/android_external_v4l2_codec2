@@ -11,6 +11,7 @@
 #include <inttypes.h>
 #include <linux/videodev2.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <memory>
 
@@ -313,6 +314,8 @@ void DecodeComponent::releaseTask() {
 
     mWeakThisFactory.InvalidateWeakPtrs();
     mDecoder = nullptr;
+    mPendingHevcCsd.clear();
+    mInputLinearBlockPool.reset();
 }
 
 c2_status_t DecodeComponent::setListener_vb(const std::shared_ptr<C2Component::Listener>& listener,
@@ -496,6 +499,22 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
                     mPendingHdrStaticInfoChangeFrameIndex = work->input.ordinal.frameIndex.peeku();
                 }
             }
+            if (!mIsSecure) {
+                // qcom-venus does not emit V4L2_EVENT_SOURCE_CHANGE when HEVC
+                // VPS/SPS/PPS are queued in a standalone OUTPUT buffer without
+                // a slice. Cache the CSD and prepend it to the next access unit.
+                C2ReadView view = linearBlock.map().get();
+                if (view.error() == C2_OK && view.capacity() > 0) {
+                    mPendingHevcCsd.insert(mPendingHevcCsd.end(), view.data(),
+                                           view.data() + view.capacity());
+                    auto it = mWorksAtDecoder.find(bitstreamId);
+                    if (it != mWorksAtDecoder.end() && !it->second->input.buffers.empty()) {
+                        it->second->input.buffers.front().reset();
+                    }
+                    reportWorkIfFinished(bitstreamId);
+                    return;
+                }
+            }
         }
     }
 
@@ -517,6 +536,34 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
                 mPendingHdrStaticInfoChangeFrameIndex = work->input.ordinal.frameIndex.peeku();
             }
         }
+    }
+
+    if (!mIsSecure && !mPendingHevcCsd.empty()) {
+        if (!mInputLinearBlockPool) {
+            auto sharedThis = weak_from_this().lock();
+            if (sharedThis) {
+                GetCodec2BlockPool(C2BlockPool::BASIC_LINEAR, std::move(sharedThis),
+                                   &mInputLinearBlockPool);
+            }
+        }
+        C2ReadView srcView = linearBlock.map().get();
+        std::shared_ptr<C2LinearBlock> mergedBlock;
+        const size_t mergedSize = mPendingHevcCsd.size() + srcView.capacity();
+        if (mInputLinearBlockPool && srcView.error() == C2_OK &&
+            mInputLinearBlockPool->fetchLinearBlock(
+                    mergedSize, {C2MemoryUsage::CPU_READ, C2MemoryUsage::CPU_WRITE},
+                    &mergedBlock) == C2_OK &&
+            mergedBlock) {
+            C2WriteView dstView = mergedBlock->map().get();
+            if (dstView.error() == C2_OK && dstView.size() >= mergedSize) {
+                memcpy(dstView.data(), mPendingHevcCsd.data(), mPendingHevcCsd.size());
+                memcpy(dstView.data() + mPendingHevcCsd.size(), srcView.data(), srcView.capacity());
+                mPendingHevcCsd.clear();
+                processWorkBuffer(bitstreamId, mergedBlock->share(0, mergedSize, C2Fence()));
+                return;
+            }
+        }
+        mPendingHevcCsd.clear();
     }
 
     processWorkBuffer(bitstreamId, linearBlock);
@@ -775,6 +822,7 @@ void DecodeComponent::flushTask() {
 
     mDecoder->flush();
     reportAbandonedWorks();
+    mPendingHevcCsd.clear();
 
     // Pending EOS work will be abandoned here due to component flush if any.
     mIsDraining = false;

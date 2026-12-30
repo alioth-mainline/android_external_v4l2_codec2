@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <memory>
+#include <vector>
 
 #include <C2Component.h>
 #include <C2ComponentFactory.h>
@@ -140,6 +141,12 @@ protected:
     std::shared_ptr<C2StreamHdrStaticInfo::output> mCurrentHdrStaticInfo;
     bool mPendingHdrStaticInfoChange = false;
     uint64_t mPendingHdrStaticInfoChangeFrameIndex = 0;
+
+    // Buffered HEVC CSD (VPS/SPS/PPS) to prepend to the next access unit so
+    // stateful V4L2 decoders (e.g. qcom-venus) receive parameter sets together
+    // with the first IDR slice and emit V4L2_EVENT_SOURCE_CHANGE reliably.
+    std::vector<uint8_t> mPendingHevcCsd;
+    std::shared_ptr<C2BlockPool> mInputLinearBlockPool;
 
     // The device task runner and its sequence checker. We should interact with
     // |mDevice| on this.
